@@ -33,6 +33,10 @@ DEBUG="${DEBUG:-false}"
 ## initialization:
 source /scripts/pf-common
 source /usr/share/planefence/planefence.conf
+ALTREF="MSL"
+if [[ "${ALTCORR:-0}" =~ ^[0-9]+([.][0-9]+)?$ ]] && awk -v correction="$ALTCORR" 'BEGIN { exit !(correction > 0) }'; then
+  ALTREF="AGL"
+fi
 echo "$$" > /run/planefence.pid
 
 # ==========================
@@ -248,7 +252,7 @@ GET_TYPE () {
   fi
 
   if [[ -z "$type" ]]; then
-    type="$(curl -m 30 -sSL "$apiUrl/$icao" | jq -r 'try .ac[] .t | select(. != null)')"
+    type="$(curl -m 30 -sSL -A "Mozilla/5.0 (X11; Linux) Planefence/${VERSION:-0.0}" "$apiUrl/$icao" | jq -r 'try .ac[] .t | select(. != null)')"
       if [[ -n "$type" ]]; then provenance="$apiUrl"; fi
   fi
   log_print DEBUG "GET_TYPE for $icao: $type (provenance: $provenance)"
@@ -260,7 +264,7 @@ GET_ROUTE_BULK () {
   # Usage: GET_ROUTE <callsign>
   # Uses the adsb.im API to retrieve the route
 
-  local apiUrl="https://adsb.im/api/0/routeset"
+  local apiUrl="http://adsb.im/api/0/routeset"
   declare -A routesarray=()
   declare -A pf_indexarray=() pa_indexarray=()
   local idx line call route plausible
@@ -330,7 +334,7 @@ GET_ROUTE_BULK () {
           pa_records["$idx":checked:route]=true
         fi
       done
-    done <<< "$(curl -m 30 -sSL -X 'POST' "$apiUrl" -H 'accept: application/json' -H 'Content-Type: application/json' -d "$json" | jq -r '.[] | if type=="object" then [((.callsign // "")|tostring), ((._airport_codes_iata // "")|tostring), ((.plausible // "")|tostring)] elif type=="array" then [((.[0] // "")|tostring), ((.[1] // "")|tostring), ((.[2] // "")|tostring)] else empty end | @csv | gsub("\"";"")')"
+    done <<< "$(curl -m 30 -sSL -X 'POST' "$apiUrl" -A "Mozilla/5.0 (X11; Linux) Planefence/${VERSION:-0.0}" -H 'accept: application/json' -H 'Content-Type: application/json' -d "$json" | jq -r '.[] | if type=="object" then [((.callsign // "")|tostring), ((._airport_codes_iata // "")|tostring), ((.plausible // "")|tostring)] elif type=="array" then [((.[0] // "")|tostring), ((.[1] // "")|tostring), ((.[2] // "")|tostring)] else empty end | @csv | gsub("\"";"")')"
   fi
 }
 
@@ -351,6 +355,7 @@ GET_ROUTE_INDIVIDUAL () {
 		fi
 
     if route="$(curl -m 30 -fsSL -X 'POST' 'https://api.adsb.lol/api/0/routeset' \
+		                      -A "Mozilla/5.0 (X11; Linux) Planefence/${VERSION:-0.0}" \
 		                      -H 'accept: application/json' \
 													-H 'Content-Type: application/json' \
 													-d '{"planes": [{"callsign": "'"${1^^}"'","lat": '"$LAT"',"lng": '"$LON"'}] }' \
@@ -1317,6 +1322,10 @@ for line in "${socketrecords[@]}"; do
   [[ -z $line ]] && continue
   IFS=',' read -r icao altitude lat lon date time angle distance squawk gs track callsign <<< "$line"
   [[ $icao == "hex_ident" || -z "$time" ]] && continue # skip header or incomplete lines
+  reported_altitude="$altitude"
+  if [[ "$ALTREF" == "AGL" && "$altitude" =~ ^-?[0-9]+([.][0-9]+)?$ ]]; then
+    reported_altitude="$(awk -v altitude="$altitude" -v correction="$ALTCORR" 'BEGIN { printf "%.10g", altitude - correction }')"
+  fi
 
   # Parse timestamp fast (assumes most lines are for today)
   t=${time%%.*}
@@ -1491,7 +1500,7 @@ for line in "${socketrecords[@]}"; do
       records["$idx":distance:value]="$distance" && records["$idx":distance:unit]="$DISTUNIT"
       [[ -n $lat ]] && records["$idx":lat]="$lat"
       [[ -n $lon ]] && records["$idx":lon]="$lon"
-      [[ -n $altitude ]] && records["$idx":altitude:value]="$altitude" && records["$idx":altitude:unit]="$ALTUNIT" && records["$idx":altitude:reference]="$ALTREF"
+      [[ -n $altitude ]] && records["$idx":altitude:value]="$reported_altitude" && records["$idx":altitude:unit]="$ALTUNIT" && records["$idx":altitude:reference]="$ALTREF"
       [[ -n $angle ]] && records["$idx":angle:value]="${angle%.*}" && records["$idx":angle:name]="$(deg_to_compass "$angle")"
       [[ -n $gs ]] && records["$idx":groundspeed:value]="$gs" && records["$idx":groundspeed:unit]="$SPEEDUNIT"
       [[ -n $track ]] && records["$idx":track:value]="$track" && records["$idx":track:name]="$(deg_to_compass "$track")"
@@ -1632,7 +1641,7 @@ for line in "${socketrecords[@]}"; do
       pa_records["$pa_idx":distance:value]="$distance" && pa_records["$pa_idx":distance:unit]="$DISTUNIT"
       [[ -n $lat ]] && pa_records["$pa_idx":lat]="$lat"
       [[ -n $lon ]] && pa_records["$pa_idx":lon]="$lon"
-      [[ -n $altitude ]] && pa_records["$pa_idx":altitude:value]="$altitude" && pa_records["$pa_idx":altitude:unit]="$ALTUNIT" && pa_records["$pa_idx":altitude:reference]="$ALTREF"
+      [[ -n $altitude ]] && pa_records["$pa_idx":altitude:value]="$reported_altitude" && pa_records["$pa_idx":altitude:unit]="$ALTUNIT" && pa_records["$pa_idx":altitude:reference]="$ALTREF"
       [[ -n $angle ]] && pa_records["$pa_idx":angle:value]="${angle%.*}" && pa_records["$pa_idx":angle:name]="$(deg_to_compass "$angle")"
       [[ -n $gs ]] && pa_records["$pa_idx":groundspeed:value]="$gs" && pa_records["$pa_idx":groundspeed:unit]="$SPEEDUNIT"
       [[ -n $track ]] && pa_records["$pa_idx":track:value]="$track" && pa_records["$pa_idx":track:name]="$(deg_to_compass "$track")"
@@ -1694,6 +1703,14 @@ for idx in "${!processed_indices[@]}"; do
   # ------------------------------------------------------------------------------------
   # The first portion of this loop can be done regardless of completeness of the record
   # ------------------------------------------------------------------------------------
+  # Add a callsign if there isn't any
+  if [[ -z "$callsign" ]]; then
+    log_print DEBUG "Getting callsign data for record $idx"
+    callsign="$(GET_CALLSIGN "$icao")"
+    records["$idx":callsign]="${callsign//[[:space:]]/}"
+    records["$idx":link:fa]="https://flightaware.com/live/modes/$icao/ident/${callsign//[[:space:]]/}/redirect/"
+  fi
+
   if [[ "${records["$idx":checked:owner]}" != "true" && -n "$callsign" ]]; then
     log_print DEBUG "Getting owner data for record $idx"
     records["$idx":owner]="$(/usr/share/planefence/airlinename.sh "$callsign" "$icao" 2>/dev/null)"
@@ -1711,14 +1728,6 @@ for idx in "${!processed_indices[@]}"; do
         records["$idx":image:file]="$(GET_PS_PHOTO "$icao" "image")"
         records["$idx":checked:image]=true
         records[HASIMAGES]=true
-  fi
-
-  # Add a callsign if there isn't any
-  if [[ -z "$callsign" ]]; then
-    log_print DEBUG "Getting callsign data for record $idx"
-    callsign="$(GET_CALLSIGN "$icao")"
-    records["$idx":callsign]="${callsign//[[:space:]]/}"
-    records["$idx":link:fa]="https://flightaware.com/live/modes/$hex:ident/ident/${callsign//[[:space:]]/}/redirect/"
   fi
 
   # If TWEET_MINTIME is set, hold readiness at FALSE until the configured
@@ -1813,6 +1822,14 @@ done
   pa_records["$idx":complete]=true  # mark as complete since plane-alert mode has no collapse window
 
   # ------------------------------------------------------------------------------------
+  # Add a callsign if there isn't any
+  if [[ -z "$callsign" ]]; then
+    log_print DEBUG "Getting callsign data for record $idx"
+    callsign="$(GET_CALLSIGN "$icao")"
+    pa_records["$idx":callsign]="${callsign//[[:space:]]/}"
+    pa_records["$idx":link:fa]="https://flightaware.com/live/modes/$icao/ident/${callsign//[[:space:]]/}/redirect/"
+  fi
+
   if [[ "${pa_records["$idx":checked:owner]}" != "true" && -n "$callsign" ]]; then
     log_print DEBUG "Getting owner data for record $idx"
     pa_records["$idx":owner]="$(/usr/share/planefence/airlinename.sh "$callsign" "$icao" 2>/dev/null)"
@@ -1830,14 +1847,6 @@ done
         pa_records["$idx":image:file]="$(GET_PS_PHOTO "$icao" "image")"
         pa_records["$idx":checked:image]=true
         pa_records[HASIMAGES]=true
-  fi
-
-  # Add a callsign if there isn't any
-  if [[ -z "$callsign" ]]; then
-    log_print DEBUG "Getting callsign data for record $idx"
-    callsign="$(GET_CALLSIGN "$icao")"
-    pa_records["$idx":callsign]="${callsign//[[:space:]]/}"
-    pa_records["$idx":link:fa]="https://flightaware.com/live/modes/$hex:ident/ident/${callsign//[[:space:]]/}/redirect/"
   fi
 
   # get Nominating location. Note - this is slow because we need to do an API call for each lookup
